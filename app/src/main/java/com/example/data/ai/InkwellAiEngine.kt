@@ -53,12 +53,18 @@ class InkwellAiEngine {
             "readabilityLevel" to Schema.string(
                 description = "Short readability label such as 'Crisp', 'Easy', 'Clear', 'Standard', or 'Dense'."
             ),
+            "detectedLanguageCode" to Schema.string(
+                description = "Two-letter ISO 639-1 language code of the input text, e.g. en, es, fr, de, it, pt, nl, ja, ko, zh."
+            ),
+            "detectedLanguageName" to Schema.string(
+                description = "English display name of the detected language, e.g. English, Spanish, French."
+            ),
             "detectedTones" to Schema.array(
                 items = Schema.string(),
                 description = "Up to 3 short tone adjectives describing the text, e.g. Friendly, Direct, Polite."
             ),
             "summary" to Schema.string(
-                description = "One short, encouraging sentence summarizing the feedback."
+                description = "One short, encouraging sentence summarizing the feedback in English or matching the text's language."
             ),
             "issues" to Schema.array(
                 items = Schema.obj(
@@ -85,14 +91,15 @@ class InkwellAiEngine {
 
     private val analysisSystemInstruction = content {
         text(
-            "You are Inkwell, an expert copy editor and writing assistant. " +
-                "Analyze the user's text carefully for grammar, spelling, punctuation, clarity, word choice, and tone. " +
+            "You are Inkwell, an expert multilingual copy editor and writing assistant. " +
+                "Analyze the user's text carefully for grammar, spelling, accents/diacritics, punctuation, clarity, word choice, and tone. " +
                 "Rules:\n" +
                 "1. Every issue's 'original' field MUST be an exact verbatim substring from the input text.\n" +
-                "2. Keep edits minimal, natural, and faithful to the writer's voice.\n" +
+                "2. Keep edits minimal, natural, and faithful to the writer's voice and language.\n" +
                 "3. Never flag words listed under 'Ignore words'.\n" +
                 "4. If the text has no errors, return an empty issues list and a score of 96-100.\n" +
-                "5. Keep explanations concise (under 14 words) and helpful."
+                "5. Keep explanations concise (under 14 words) and helpful.\n" +
+                "6. Always report detectedLanguageCode (ISO 639-1) and detectedLanguageName accurately."
         )
     }
 
@@ -181,9 +188,10 @@ class InkwellAiEngine {
     suspend fun analyzeText(
         text: String,
         targetTone: WritingTone,
-        ignoredWords: Set<String>
+        targetLanguage: WritingLanguage = WritingLanguage.AUTO,
+        ignoredWords: Set<String> = emptySet()
     ): GrammarAnalysisResult {
-        val prompt = buildAnalysisPrompt(text, targetTone, ignoredWords)
+        val prompt = buildAnalysisPrompt(text, targetTone, targetLanguage, ignoredWords)
         val rawJson = runWithFallback(primaryAnalysisModel, fallbackAnalysisModel) { model ->
             val buffer = StringBuilder()
             model.generateContentStream(prompt).collect { chunk ->
@@ -194,18 +202,19 @@ class InkwellAiEngine {
         if (rawJson.isBlank()) {
             throw IllegalStateException("Inkwell received an empty response. Please try again.")
         }
-        return parseAnalysisJson(text, rawJson, ignoredWords)
+        return parseAnalysisJson(text, rawJson, targetLanguage, ignoredWords)
     }
 
     /**
-     * Fast low-latency check designed for the live Inkwell Keyboard toolbar.
+     * Fast low-latency check designed for live debounced auto-check and the Inkwell Keyboard toolbar.
      */
-    suspend fun quickCheckForKeyboard(
+    suspend fun quickCheck(
         text: String,
         targetTone: WritingTone,
-        ignoredWords: Set<String>
+        targetLanguage: WritingLanguage = WritingLanguage.AUTO,
+        ignoredWords: Set<String> = emptySet()
     ): GrammarAnalysisResult {
-        val prompt = buildAnalysisPrompt(text, targetTone, ignoredWords)
+        val prompt = buildAnalysisPrompt(text, targetTone, targetLanguage, ignoredWords)
         val rawJson = withTimeout(KEYBOARD_TIMEOUT_MS) {
             val buffer = StringBuilder()
             fallbackAnalysisModel.generateContentStream(prompt).collect { chunk ->
@@ -216,21 +225,56 @@ class InkwellAiEngine {
         if (rawJson.isBlank()) {
             throw IllegalStateException("Empty response from grammar checker.")
         }
-        return parseAnalysisJson(text, rawJson, ignoredWords)
+        return parseAnalysisJson(text, rawJson, targetLanguage, ignoredWords)
+    }
+
+    /**
+     * Fast single-sentence polish for the keyboard toolbar preview strip.
+     */
+    suspend fun polishForKeyboard(
+        text: String,
+        targetTone: WritingTone,
+        targetLanguage: WritingLanguage = WritingLanguage.AUTO
+    ): String {
+        val languageClause = if (targetLanguage == WritingLanguage.AUTO) {
+            "Keep the same language as the original text."
+        } else {
+            "Write the polished result in ${targetLanguage.displayName}."
+        }
+        val prompt = "Polish this text in a ${targetTone.displayName} tone (${targetTone.instruction}). " +
+            "$languageClause Fix grammar, spelling, and flow. Return ONLY the polished text without quotes or commentary:\n\n$text"
+        return withTimeout(KEYBOARD_TIMEOUT_MS) {
+            val buffer = StringBuilder()
+            fallbackRewriteModel.generateContentStream(prompt).collect { chunk ->
+                chunk.text?.let { buffer.append(it) }
+            }
+            val result = buffer.toString().trim()
+            if (result.isBlank()) {
+                throw IllegalStateException("Polish returned an empty response.")
+            }
+            result
+        }
     }
 
     suspend fun rewriteTextStream(
         text: String,
         tone: WritingTone,
+        targetLanguage: WritingLanguage = WritingLanguage.AUTO,
         onChunk: (String) -> Unit
     ): String {
+        val languageClause = if (targetLanguage == WritingLanguage.AUTO) {
+            "Keep the exact same language as the original text."
+        } else {
+            "Write the result naturally in ${targetLanguage.displayName}."
+        }
         val prompt = buildString {
             append("Rewrite the following text in a ")
             append(tone.displayName)
             append(" tone (")
             append(tone.instruction)
-            append(").\n")
-            append("Return ONLY the rewritten text with no quotes, markdown, or commentary.\n\n")
+            append("). ")
+            append(languageClause)
+            append("\nReturn ONLY the rewritten text with no quotes, markdown, or commentary.\n\n")
             append("Text:\n")
             append(text)
         }
@@ -251,13 +295,54 @@ class InkwellAiEngine {
         }
     }
 
+    suspend fun translateAndPolishStream(
+        text: String,
+        targetLanguage: WritingLanguage,
+        tone: WritingTone,
+        onChunk: (String) -> Unit
+    ): String {
+        val resolvedLang = if (targetLanguage == WritingLanguage.AUTO) WritingLanguage.EN else targetLanguage
+        val prompt = buildString {
+            append("Translate and polish the following text into natural, fluent ")
+            append(resolvedLang.displayName)
+            append(" using a ")
+            append(tone.displayName)
+            append(" tone (")
+            append(tone.instruction)
+            append(").\nReturn ONLY the translated text with no quotes, markdown, or commentary.\n\n")
+            append("Text:\n")
+            append(text)
+        }
+        return runWithFallback(primaryRewriteModel, fallbackRewriteModel) { model ->
+            val accumulated = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    accumulated.append(delta)
+                    onChunk(accumulated.toString())
+                }
+            }
+            val result = accumulated.toString().trim()
+            if (result.isBlank()) {
+                throw IllegalStateException("Translation returned an empty response.")
+            }
+            result
+        }
+    }
+
     private fun buildAnalysisPrompt(
         text: String,
         targetTone: WritingTone,
+        targetLanguage: WritingLanguage,
         ignoredWords: Set<String>
     ): String {
         return buildString {
             append("Target tone: ${targetTone.displayName} (${targetTone.instruction}).\n")
+            if (targetLanguage == WritingLanguage.AUTO) {
+                append("Language: Auto-detect the language of the input and check grammar/spelling in that language.\n")
+            } else {
+                append("Language: ${targetLanguage.displayName} (${targetLanguage.code}). Evaluate strictly in ${targetLanguage.displayName}.\n")
+            }
             if (ignoredWords.isNotEmpty()) {
                 append("Ignore words (never flag these): ${ignoredWords.joinToString(", ")}.\n")
             }
@@ -269,6 +354,7 @@ class InkwellAiEngine {
     private fun parseAnalysisJson(
         originalText: String,
         rawJson: String,
+        requestedLanguage: WritingLanguage,
         ignoredWords: Set<String>
     ): GrammarAnalysisResult {
         val json = JSONObject(rawJson)
@@ -276,6 +362,20 @@ class InkwellAiEngine {
         val readability = json.optString("readabilityLevel", "Clear").ifBlank { "Clear" }
         val summary = json.optString("summary", "Analysis complete.").ifBlank { "Analysis complete." }
         val correctedFromModel = json.optString("correctedText", originalText).ifBlank { originalText }
+        val detectedCode = json.optString("detectedLanguageCode", "")
+            .trim()
+            .lowercase()
+            .ifBlank {
+                if (requestedLanguage == WritingLanguage.AUTO) "en" else requestedLanguage.code
+            }
+            .take(16)
+        val detectedName = json.optString("detectedLanguageName", "")
+            .trim()
+            .ifBlank {
+                WritingLanguage.fromCode(detectedCode).let {
+                    if (it == WritingLanguage.AUTO) detectedCode.uppercase() else it.displayName
+                }
+            }
 
         val tones = buildList {
             val tonesArray = json.optJSONArray("detectedTones")
@@ -336,6 +436,8 @@ class InkwellAiEngine {
             score = adjustedScore,
             readabilityLevel = readability,
             detectedTones = tones,
+            detectedLanguageCode = detectedCode,
+            detectedLanguageName = detectedName,
             summary = summary,
             issues = sortedIssues
         )
@@ -359,7 +461,6 @@ object GrammarTextApplier {
 
     fun applyAll(text: String, issues: List<GrammarIssue>): String {
         var result = text
-        // Apply from end to start so earlier indices remain valid.
         issues.sortedByDescending { it.startIndex }.forEach { issue ->
             result = applyIssue(result, issue)
         }

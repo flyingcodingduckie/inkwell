@@ -1,0 +1,102 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidHistoryEntry(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.originalText is string && data.originalText.size() >= 1 && data.originalText.size() <= 50000 &&
+        data.correctedText is string && data.correctedText.size() >= 1 && data.correctedText.size() <= 50000 &&
+        data.score is int && data.score >= 0 && data.score <= 100 &&
+        data.issueCount is int && data.issueCount >= 0 && data.issueCount <= 500 &&
+        data.toneSummary is string && data.toneSummary.size() <= 120 &&
+        data.readabilityLevel is string && data.readabilityLevel.size() <= 60 &&
+        data.languageCode is string && data.languageCode.size() >= 2 && data.languageCode.size() <= 16 &&
+        data.source in ['studio', 'keyboard', 'selection'] &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidDictionaryEntry(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.word is string && data.word.size() >= 1 && data.word.size() <= 64 &&
+        data.addedAt is timestamp && data.addedAt <= request.time;
+    }
+
+    match /users/{userId}/history/{entryId} {
+      allow get: if isOwner(userId) && isValidId(entryId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(entryId) &&
+        incoming().keys().hasAll([
+          'userId', 'title', 'originalText', 'correctedText',
+          'score', 'issueCount', 'toneSummary', 'readabilityLevel',
+          'languageCode', 'source', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'title', 'originalText', 'correctedText',
+          'score', 'issueCount', 'toneSummary', 'readabilityLevel',
+          'languageCode', 'source', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidHistoryEntry(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(entryId) &&
+        isValidHistoryEntry(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'originalText', 'correctedText',
+          'score', 'issueCount', 'toneSummary', 'readabilityLevel',
+          'languageCode', 'source', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(entryId);
+    }
+
+    match /users/{userId}/dictionary/{wordId} {
+      allow get: if isOwner(userId) && isValidId(wordId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(wordId) &&
+        incoming().keys().hasAll(['userId', 'word', 'addedAt']) &&
+        incoming().keys().hasOnly(['userId', 'word', 'addedAt']) &&
+        isValidDictionaryEntry(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(wordId) &&
+        isValidDictionaryEntry(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().addedAt == existing().addedAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['word']);
+
+      allow delete: if isOwner(userId) && isValidId(wordId);
+    }
+  }
+}

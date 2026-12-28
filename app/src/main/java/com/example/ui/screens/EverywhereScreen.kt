@@ -4,6 +4,7 @@ import android.content.Intent
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,11 +22,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.SelectAll
@@ -33,8 +40,10 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
@@ -49,6 +58,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,14 +70,20 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.ai.WritingLanguage
 import com.example.data.ai.WritingTone
+import com.example.data.cloud.CloudSyncState
+import com.example.data.cloud.onGoogleSignInClicked
+import com.example.data.cloud.signOutGoogle
 import com.example.process.ProcessTextActivity
 import com.example.ui.state.InkwellViewModel
 import com.example.ui.state.KeyboardStatus
@@ -80,12 +96,20 @@ fun EverywhereScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
     val keyboardStatus by viewModel.keyboardStatus.collectAsStateWithLifecycle()
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
     val dictionaryWords by viewModel.dictionaryWords.collectAsStateWithLifecycle()
+    val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
+    val cloudSyncState by viewModel.cloudSyncState.collectAsStateWithLifecycle()
+    val cloudSyncError by viewModel.cloudSyncError.collectAsStateWithLifecycle()
 
     var sandboxText by remember { mutableStateOf("I recieve there email yesterday and its very good.") }
     var newWordInput by remember { mutableStateOf("") }
+    var isSigningIn by remember { mutableStateOf(false) }
+    var authError by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(lifecycleOwner, context) {
         viewModel.refreshKeyboardStatus(context)
@@ -124,6 +148,227 @@ fun EverywhereScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+
+            // Account & Cloud Sync Card
+            item {
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 1.dp,
+                    border = BorderStroke(
+                        width = if (currentUser != null) 1.5.dp else 1.dp,
+                        color = if (currentUser != null) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        }
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        val user = currentUser
+                        if (user == null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CloudOff,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.everywhere_sync_title),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.everywhere_sync_local),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Text(
+                                text = stringResource(R.string.everywhere_sync_signed_out_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (authError != null) {
+                                Text(
+                                    text = authError.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    authError = null
+                                    isSigningIn = true
+                                    onGoogleSignInClicked(
+                                        context = context,
+                                        credentialManager = credentialManager,
+                                        scope = scope,
+                                        onAuthSuccess = {
+                                            isSigningIn = false
+                                            viewModel.emitMessage("Cloud sync enabled")
+                                        },
+                                        onAuthError = { msg ->
+                                            isSigningIn = false
+                                            authError = msg
+                                            viewModel.emitMessage(msg)
+                                        },
+                                        onAuthCancelled = {
+                                            isSigningIn = false
+                                        }
+                                    )
+                                },
+                                enabled = !isSigningIn,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("google_sign_in_button")
+                            ) {
+                                if (isSigningIn) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Signing in…")
+                                } else {
+                                    Text(stringResource(R.string.everywhere_btn_sign_in))
+                                }
+                            }
+                        } else {
+                            val displayName = user.displayName?.takeIf { it.isNotBlank() }
+                                ?: user.email?.substringBefore("@")
+                                ?: "Inkwell Writer"
+                            val initial = displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "I"
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primaryContainer)
+                                ) {
+                                    Text(
+                                        text = initial,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = displayName,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (!user.email.isNullOrBlank()) {
+                                        Text(
+                                            text = user.email.orEmpty(),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                val (syncIcon, syncLabel, syncTint) = when (cloudSyncState) {
+                                    CloudSyncState.SYNCED -> Triple(
+                                        Icons.Outlined.CloudDone,
+                                        stringResource(R.string.everywhere_sync_synced),
+                                        MaterialTheme.colorScheme.primary
+                                    )
+                                    CloudSyncState.SYNCING -> Triple(
+                                        Icons.Outlined.CloudSync,
+                                        stringResource(R.string.everywhere_sync_syncing),
+                                        MaterialTheme.colorScheme.secondary
+                                    )
+                                    CloudSyncState.ERROR -> Triple(
+                                        Icons.Outlined.ErrorOutline,
+                                        stringResource(R.string.everywhere_sync_error),
+                                        MaterialTheme.colorScheme.error
+                                    )
+                                    CloudSyncState.SIGNED_OUT -> Triple(
+                                        Icons.Outlined.CloudOff,
+                                        stringResource(R.string.everywhere_sync_local),
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = syncIcon,
+                                            contentDescription = null,
+                                            tint = syncTint,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = syncLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = syncTint
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (!cloudSyncError.isNullOrBlank()) {
+                                Text(
+                                    text = cloudSyncError.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    signOutGoogle(
+                                        credentialManager = credentialManager,
+                                        scope = scope,
+                                        onBeforeSignOut = { viewModel.stopCloudSyncBeforeSignOut() },
+                                        onSignOutComplete = { viewModel.emitMessage("Signed out — local mode active") }
+                                    )
+                                },
+                                modifier = Modifier.testTag("google_sign_out_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.Logout,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(stringResource(R.string.everywhere_btn_sign_out))
+                            }
+                        }
+                    }
                 }
             }
 
@@ -381,7 +626,7 @@ fun EverywhereScreen(
                 }
             }
 
-            // Writing Preferences
+            // Writing & Keyboard Preferences
             item {
                 Surface(
                     shape = MaterialTheme.shapes.large,
@@ -398,6 +643,7 @@ fun EverywhereScreen(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
                         )
+
                         Text(
                             text = stringResource(R.string.everywhere_pref_tone),
                             style = MaterialTheme.typography.labelMedium,
@@ -417,28 +663,62 @@ fun EverywhereScreen(
                             }
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                        Text(
+                            text = stringResource(R.string.everywhere_pref_language),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = stringResource(R.string.everywhere_pref_haptics),
-                                    style = MaterialTheme.typography.bodyLarge
-                                )
-                                Text(
-                                    text = stringResource(R.string.everywhere_pref_haptics_desc),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                            WritingLanguage.entries.forEach { lang ->
+                                FilterChip(
+                                    selected = preferences.defaultLanguage == lang,
+                                    onClick = { viewModel.setDefaultLanguagePreference(lang) },
+                                    label = { Text(if (lang == WritingLanguage.AUTO) "Auto" else lang.displayName) },
+                                    modifier = Modifier.testTag("default_lang_${lang.code}")
                                 )
                             }
-                            Switch(
-                                checked = preferences.keyboardHaptics,
-                                onCheckedChange = { viewModel.setKeyboardHapticsPreference(it) },
-                                modifier = Modifier.testTag("haptics_switch")
-                            )
                         }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        PreferenceToggleRow(
+                            title = stringResource(R.string.everywhere_pref_autocheck_studio),
+                            subtitle = stringResource(R.string.everywhere_pref_autocheck_studio_desc),
+                            checked = preferences.autoCheckStudio,
+                            onCheckedChange = { viewModel.setAutoCheckStudioPreference(it) },
+                            testTag = "autocheck_studio_switch"
+                        )
+                        PreferenceToggleRow(
+                            title = stringResource(R.string.everywhere_pref_autocheck_kb),
+                            subtitle = stringResource(R.string.everywhere_pref_autocheck_kb_desc),
+                            checked = preferences.autoCheckKeyboard,
+                            onCheckedChange = { viewModel.setAutoCheckKeyboardPreference(it) },
+                            testTag = "autocheck_kb_switch"
+                        )
+                        PreferenceToggleRow(
+                            title = stringResource(R.string.everywhere_pref_predictions),
+                            subtitle = stringResource(R.string.everywhere_pref_predictions_desc),
+                            checked = preferences.keyboardPredictionsEnabled,
+                            onCheckedChange = { viewModel.setKeyboardPredictionsPreference(it) },
+                            testTag = "predictions_switch"
+                        )
+                        PreferenceToggleRow(
+                            title = stringResource(R.string.everywhere_pref_number_row),
+                            subtitle = stringResource(R.string.everywhere_pref_number_row_desc),
+                            checked = preferences.keyboardShowNumberRow,
+                            onCheckedChange = { viewModel.setKeyboardShowNumberRowPreference(it) },
+                            testTag = "number_row_switch"
+                        )
+                        PreferenceToggleRow(
+                            title = stringResource(R.string.everywhere_pref_haptics),
+                            subtitle = stringResource(R.string.everywhere_pref_haptics_desc),
+                            checked = preferences.keyboardHaptics,
+                            onCheckedChange = { viewModel.setKeyboardHapticsPreference(it) },
+                            testTag = "haptics_switch"
+                        )
                     }
                 }
             }
@@ -556,5 +836,37 @@ fun EverywhereScreen(
 
             item { Spacer(modifier = Modifier.height(24.dp)) }
         }
+    }
+}
+
+@Composable
+private fun PreferenceToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(testTag)
+        )
     }
 }

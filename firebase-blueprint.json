@@ -1,0 +1,94 @@
+{
+  "entities": {
+    "HistoryEntry": {
+      "title": "HistoryEntry",
+      "description": "A grammar check snapshot synced to the authenticated user's cloud history.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Short display title derived from the first line of the draft."
+        },
+        "originalText": {
+          "type": "string",
+          "description": "Original submitted text."
+        },
+        "correctedText": {
+          "type": "string",
+          "description": "Polished/corrected text."
+        },
+        "score": {
+          "type": "integer",
+          "description": "Overall writing quality score between 0 and 100."
+        },
+        "issueCount": {
+          "type": "integer",
+          "description": "Number of detected issues."
+        },
+        "toneSummary": {
+          "type": "string",
+          "description": "Detected tone summary string."
+        },
+        "readabilityLevel": {
+          "type": "string",
+          "description": "Short readability label."
+        },
+        "languageCode": {
+          "type": "string",
+          "description": "Detected or selected ISO language code."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["studio", "keyboard", "selection"],
+          "description": "Origin surface of the grammar check."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "title", "originalText", "correctedText", "score", "issueCount", "toneSummary", "readabilityLevel", "languageCode", "source", "createdAt", "updatedAt"]
+    },
+    "DictionaryEntry": {
+      "title": "DictionaryEntry",
+      "description": "A personal dictionary word ignored by grammar and spelling checks.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "word": {
+          "type": "string",
+          "description": "Custom word to ignore."
+        },
+        "addedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "word", "addedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/history/{entryId}": {
+      "schema": { "$ref": "#/entities/HistoryEntry" },
+      "description": "Per-user isolated cloud writing history entries."
+    },
+    "/users/{userId}/dictionary/{wordId}": {
+      "schema": { "$ref": "#/entities/DictionaryEntry" },
+      "description": "Per-user isolated personal dictionary words."
+    }
+  }
+}

@@ -1,8 +1,14 @@
 package com.example.ime
 
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.inputmethodservice.InputMethodService
 import android.os.Handler
 import android.os.Looper
@@ -20,9 +26,9 @@ import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputMethodManager
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.PopupWindow
 import android.widget.ProgressBar
 import android.widget.TextView
-import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.example.InkwellApplication
@@ -30,7 +36,8 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.ai.GrammarIssue
 import com.example.data.ai.GrammarTextApplier
-import com.example.data.ai.QuickSpellHelper
+import com.example.data.ai.PredictionLexicon
+import com.example.data.ai.WritingLanguage
 import com.example.data.ai.WritingTone
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -38,10 +45,29 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 private const val TAG = "InkwellKeyboard"
+private const val AUTO_CHECK_DEBOUNCE_MS = 1800L
+
+private data class KeyboardPalette(
+    val trayBg: Int,
+    val keyBg: Int,
+    val keyBorder: Int,
+    val keySpecialBg: Int,
+    val accentBg: Int,
+    val activePillBg: Int,
+    val activePillStroke: Int,
+    val activePillText: Int,
+    val chipBg: Int,
+    val chipStroke: Int,
+    val textPrimary: Int,
+    val textMuted: Int,
+    val ripple: Int,
+    val previewBg: Int
+)
 
 class InkwellKeyboardService : InputMethodService() {
 
@@ -50,7 +76,12 @@ class InkwellKeyboardService : InputMethodService() {
     private var deleteRepeatRunnable: Runnable? = null
 
     private var hapticsEnabled = true
+    private var autoCheckEnabled = true
+    private var showNumberRow = false
+    private var predictionsEnabled = true
     private var selectedTone = WritingTone.STANDARD
+    private var selectedLanguage = WritingLanguage.AUTO
+    private var personalWords: List<String> = emptyList()
     private var ignoredWords: Set<String> = emptySet()
 
     private var isShiftOn = false
@@ -59,44 +90,86 @@ class InkwellKeyboardService : InputMethodService() {
     private var lastShiftTapTime = 0L
 
     private var pendingIssues: List<GrammarIssue> = emptyList()
-    private var lastCheckedText: String = ""
+    private var lastAutoCheckedSnapshot = ""
     private var checkJob: Job? = null
+    private var autoCheckJob: Job? = null
+    private var polishJob: Job? = null
+    private var activePopup: PopupWindow? = null
 
+    private var lastSeenClipText: String = ""
+
+    private lateinit var palette: KeyboardPalette
     private lateinit var rootContainer: LinearLayout
+    private lateinit var polishBanner: LinearLayout
+    private lateinit var polishPreviewText: TextView
     private lateinit var keysContainer: LinearLayout
     private lateinit var toolbarScrollContent: LinearLayout
     private lateinit var checkButton: TextView
+    private lateinit var polishButton: TextView
     private lateinit var toolbarSpinner: ProgressBar
     private lateinit var toneButton: TextView
+    private lateinit var langButton: TextView
 
     private val repository by lazy { (application as InkwellApplication).repository }
 
+    private val longPressVariants = mapOf(
+        "a" to listOf("á", "à", "â", "ä", "ã", "å"),
+        "e" to listOf("é", "è", "ê", "ë"),
+        "i" to listOf("í", "ì", "î", "ï"),
+        "o" to listOf("ó", "ò", "ô", "ö", "õ"),
+        "u" to listOf("ú", "ù", "û", "ü"),
+        "c" to listOf("ç", "ć"),
+        "n" to listOf("ñ"),
+        "s" to listOf("ß", "ś"),
+        "." to listOf("…", "?", "!", "—", "¿", "¡"),
+        "," to listOf(";", ":", "'", "\"")
+    )
+
     override fun onCreate() {
         super.onCreate()
+        palette = resolvePalette()
         serviceScope.launch {
             repository.preferences.collectLatest { prefs ->
+                val needsKeyRedraw = showNumberRow != prefs.keyboardShowNumberRow
                 hapticsEnabled = prefs.keyboardHaptics
+                autoCheckEnabled = prefs.autoCheckKeyboard
+                showNumberRow = prefs.keyboardShowNumberRow
+                predictionsEnabled = prefs.keyboardPredictionsEnabled
                 if (pendingIssues.isEmpty()) {
                     selectedTone = prefs.defaultTone
-                    if (::toneButton.isInitialized) {
-                        toneButton.text = toneShortLabel(selectedTone)
-                    }
+                    selectedLanguage = prefs.defaultLanguage
+                    if (::toneButton.isInitialized) toneButton.text = toneShortLabel(selectedTone)
+                    if (::langButton.isInitialized) langButton.text = selectedLanguage.shortLabel
+                }
+                if (needsKeyRedraw && ::keysContainer.isInitialized) {
+                    renderKeyRows()
                 }
             }
         }
         serviceScope.launch {
             repository.dictionaryWords.collectLatest { words ->
+                personalWords = words
                 ignoredWords = words.map { it.lowercase() }.toSet()
             }
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        palette = resolvePalette()
+        if (::rootContainer.isInitialized) {
+            rootContainer.setBackgroundColor(palette.trayBg)
+            renderKeyRows()
+            refreshIdleOrPredictionBar()
+        }
+    }
+
     override fun onCreateInputView(): View {
-        val trayColor = Color.parseColor("#F2EFE9")
+        palette = resolvePalette()
 
         rootContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(trayColor)
+            setBackgroundColor(palette.trayBg)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -104,13 +177,13 @@ class InkwellKeyboardService : InputMethodService() {
             setPadding(dp(4), dp(6), dp(4), dp(8))
         }
 
-        // Respect navigation bar / gesture pill insets at the bottom.
         ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, insets ->
             val navInsets = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
             view.setPadding(dp(4), dp(6), dp(4), maxOf(dp(8), navInsets.bottom + dp(6)))
             insets
         }
 
+        rootContainer.addView(buildPolishPreviewBanner())
         rootContainer.addView(buildGrammarToolbar())
 
         keysContainer = LinearLayout(this).apply {
@@ -118,30 +191,179 @@ class InkwellKeyboardService : InputMethodService() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(6)
-            }
+            ).apply { topMargin = dp(4) }
         }
         rootContainer.addView(keysContainer)
 
         renderKeyRows()
-        showIdleToolbarHint()
+        refreshIdleOrPredictionBar()
         return rootContainer
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        dismissPopup()
         pendingIssues = emptyList()
-        lastCheckedText = ""
+        lastAutoCheckedSnapshot = ""
         checkJob?.cancel()
+        autoCheckJob?.cancel()
+        polishJob?.cancel()
+        hidePolishBanner()
         setCheckingState(false)
-        updateInstantTypoHint()
+        refreshIdleOrPredictionBar()
+    }
+
+    override fun onFinishInputView(finishingInput: Boolean) {
+        dismissPopup()
+        stopDeleteRepeat()
+        super.onFinishInputView(finishingInput)
     }
 
     override fun onDestroy() {
+        dismissPopup()
         stopDeleteRepeat()
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun resolvePalette(): KeyboardPalette {
+        val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        return if (isDark) {
+            KeyboardPalette(
+                trayBg = Color.parseColor("#161C20"),
+                keyBg = Color.parseColor("#242D35"),
+                keyBorder = Color.parseColor("#313D48"),
+                keySpecialBg = Color.parseColor("#1D252B"),
+                accentBg = Color.parseColor("#0E7A5F"),
+                activePillBg = Color.parseColor("#123F33"),
+                activePillStroke = Color.parseColor("#2C7863"),
+                activePillText = Color.parseColor("#BEEEDF"),
+                chipBg = Color.parseColor("#202830"),
+                chipStroke = Color.parseColor("#37434D"),
+                textPrimary = Color.parseColor("#ECEAE4"),
+                textMuted = Color.parseColor("#9AA5B1"),
+                ripple = Color.parseColor("#3356D4A9"),
+                previewBg = Color.parseColor("#1D252B")
+            )
+        } else {
+            KeyboardPalette(
+                trayBg = Color.parseColor("#F2EFE9"),
+                keyBg = Color.parseColor("#FFFFFF"),
+                keyBorder = Color.parseColor("#E2DDD3"),
+                keySpecialBg = Color.parseColor("#E6E1D6"),
+                accentBg = Color.parseColor("#0E7A5F"),
+                activePillBg = Color.parseColor("#D6EFE7"),
+                activePillStroke = Color.parseColor("#A7D8C9"),
+                activePillText = Color.parseColor("#053D2F"),
+                chipBg = Color.parseColor("#FAF8F4"),
+                chipStroke = Color.parseColor("#D9D3C7"),
+                textPrimary = Color.parseColor("#1A1F24"),
+                textMuted = Color.parseColor("#5A6470"),
+                ripple = Color.parseColor("#220E7A5F"),
+                previewBg = Color.parseColor("#FFFFFF")
+            )
+        }
+    }
+
+    private fun makeRoundedBg(fill: Int, radiusDp: Float, strokeColor: Int = Color.TRANSPARENT, strokeDp: Int = 0): RippleDrawable {
+        val shape = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp.toInt()).toFloat()
+            setColor(fill)
+            if (strokeDp > 0) setStroke(dp(strokeDp), strokeColor)
+        }
+        return RippleDrawable(ColorStateList.valueOf(palette.ripple), shape, null)
+    }
+
+    private fun buildPolishPreviewBanner(): View {
+        polishBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            background = makeRoundedBg(palette.previewBg, 14f, palette.activePillStroke, 1)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(dp(4), 0, dp(4), dp(6))
+            }
+        }
+
+        val header = TextView(this).apply {
+            text = "POLISHED PREVIEW"
+            setTextColor(palette.activePillText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        polishBanner.addView(header)
+
+        polishPreviewText = TextView(this).apply {
+            setTextColor(palette.textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            maxLines = 4
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(4), 0, dp(8))
+        }
+        polishBanner.addView(polishPreviewText)
+
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+
+        val retryBtn = buildCompactActionChip("Retry", highlight = false) {
+            runPolishPreview()
+        }
+        val dismissBtn = buildCompactActionChip("Dismiss", highlight = false) {
+            hidePolishBanner()
+        }
+        val replaceBtn = buildCompactActionChip("Replace", highlight = true) {
+            val polished = polishPreviewText.text?.toString().orEmpty()
+            if (polished.isNotBlank()) {
+                replaceEntireFieldText(polished)
+                lastAutoCheckedSnapshot = polished
+            }
+            hidePolishBanner()
+            refreshIdleOrPredictionBar()
+        }
+        actions.addView(retryBtn)
+        actions.addView(dismissBtn)
+        actions.addView(replaceBtn)
+        polishBanner.addView(actions)
+
+        return polishBanner
+    }
+
+    private fun buildCompactActionChip(label: String, highlight: Boolean, onClick: () -> Unit): TextView {
+        return TextView(this).apply {
+            text = label
+            setTextColor(if (highlight) Color.WHITE else palette.textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = if (highlight) {
+                makeRoundedBg(palette.accentBg, 14f)
+            } else {
+                makeRoundedBg(palette.chipBg, 14f, palette.chipStroke, 1)
+            }
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(32)
+            ).apply { marginStart = dp(6) }
+            setOnClickListener {
+                performTapHaptic(it)
+                onClick()
+            }
+        }
+    }
+
+    private fun hidePolishBanner() {
+        if (::polishBanner.isInitialized) {
+            polishBanner.visibility = View.GONE
+            polishPreviewText.text = ""
+        }
     }
 
     private fun buildGrammarToolbar(): View {
@@ -150,44 +372,60 @@ class InkwellKeyboardService : InputMethodService() {
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(48)
+                dp(46)
             )
-            setPadding(dp(4), 0, dp(4), 0)
+            setPadding(dp(2), 0, dp(2), 0)
         }
 
         checkButton = TextView(this).apply {
             text = getString(R.string.kb_check)
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            background = ContextCompat.getDrawable(this@InkwellKeyboardService, R.drawable.bg_kb_key_accent)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            minimumHeight = dp(36)
+            background = makeRoundedBg(palette.accentBg, 16f)
+            setPadding(dp(10), 0, dp(10), 0)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                dp(36)
-            ).apply {
-                marginEnd = dp(6)
-            }
+                dp(34)
+            ).apply { marginEnd = dp(4) }
             setOnClickListener {
                 performTapHaptic(it)
-                runAiGrammarCheck()
+                runAiGrammarCheck(isAuto = false)
             }
         }
         bar.addView(checkButton)
 
+        polishButton = TextView(this).apply {
+            text = getString(R.string.kb_polish)
+            setTextColor(palette.activePillText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = makeRoundedBg(palette.activePillBg, 16f, palette.activePillStroke, 1)
+            setPadding(dp(9), 0, dp(9), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(34)
+            ).apply { marginEnd = dp(4) }
+            setOnClickListener {
+                performTapHaptic(it)
+                runPolishPreview()
+            }
+        }
+        bar.addView(polishButton)
+
         toolbarSpinner = ProgressBar(this).apply {
             visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply {
-                marginEnd = dp(6)
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply {
+                marginEnd = dp(4)
             }
         }
         bar.addView(toolbarSpinner)
 
         val scroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
+            layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f)
         }
         toolbarScrollContent = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -200,20 +438,38 @@ class InkwellKeyboardService : InputMethodService() {
         scroll.addView(toolbarScrollContent)
         bar.addView(scroll)
 
-        toneButton = TextView(this).apply {
-            text = toneShortLabel(selectedTone)
-            setTextColor(Color.parseColor("#053D2F"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        langButton = TextView(this).apply {
+            text = selectedLanguage.shortLabel
+            setTextColor(palette.textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            background = ContextCompat.getDrawable(this@InkwellKeyboardService, R.drawable.bg_kb_chip)
-            setPadding(dp(10), 0, dp(10), 0)
+            background = makeRoundedBg(palette.chipBg, 16f, palette.chipStroke, 1)
+            setPadding(dp(7), 0, dp(7), 0)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                dp(36)
-            ).apply {
-                marginStart = dp(4)
+                dp(34)
+            ).apply { marginStart = dp(4) }
+            contentDescription = "Cycle language"
+            setOnClickListener {
+                performTapHaptic(it)
+                cycleLanguage()
             }
+        }
+        bar.addView(langButton)
+
+        toneButton = TextView(this).apply {
+            text = toneShortLabel(selectedTone)
+            setTextColor(palette.activePillText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = makeRoundedBg(palette.chipBg, 16f, palette.chipStroke, 1)
+            setPadding(dp(7), 0, dp(7), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(34)
+            ).apply { marginStart = dp(3) }
             contentDescription = "Cycle writing tone"
             setOnClickListener {
                 performTapHaptic(it)
@@ -224,13 +480,11 @@ class InkwellKeyboardService : InputMethodService() {
 
         val studioButton = TextView(this).apply {
             text = "✎"
-            setTextColor(Color.parseColor("#1A1F24"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTextColor(palette.textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             gravity = Gravity.CENTER
-            background = ContextCompat.getDrawable(this@InkwellKeyboardService, R.drawable.bg_kb_chip)
-            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply {
-                marginStart = dp(4)
-            }
+            background = makeRoundedBg(palette.chipBg, 16f, palette.chipStroke, 1)
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(3) }
             contentDescription = getString(R.string.kb_open_app)
             setOnClickListener {
                 performTapHaptic(it)
@@ -240,6 +494,22 @@ class InkwellKeyboardService : InputMethodService() {
         bar.addView(studioButton)
 
         return bar
+    }
+
+    private fun cycleLanguage() {
+        val values = listOf(
+            WritingLanguage.AUTO,
+            WritingLanguage.EN,
+            WritingLanguage.ES,
+            WritingLanguage.FR,
+            WritingLanguage.DE,
+            WritingLanguage.IT,
+            WritingLanguage.PT
+        )
+        val next = (values.indexOf(selectedLanguage) + 1) % values.size
+        selectedLanguage = values[next]
+        langButton.text = selectedLanguage.shortLabel
+        showToolbarMessage("Lang: ${selectedLanguage.displayName}")
     }
 
     private fun cycleTone() {
@@ -278,33 +548,72 @@ class InkwellKeyboardService : InputMethodService() {
     private fun setCheckingState(loading: Boolean) {
         if (!::toolbarSpinner.isInitialized || !::checkButton.isInitialized) return
         toolbarSpinner.visibility = if (loading) View.VISIBLE else View.GONE
-        checkButton.text = if (loading) getString(R.string.kb_checking) else getString(R.string.kb_check)
         checkButton.isEnabled = !loading
+        polishButton.isEnabled = !loading
     }
 
-    private fun runAiGrammarCheck() {
+    private fun scheduleAutoCheckIfEnabled() {
+        if (!autoCheckEnabled) return
+        autoCheckJob?.cancel()
+        autoCheckJob = serviceScope.launch {
+            delay(AUTO_CHECK_DEBOUNCE_MS)
+            val current = readCurrentFieldText().trim()
+            if (current.length >= 16 && current != lastAutoCheckedSnapshot && pendingIssues.isEmpty()) {
+                runAiGrammarCheck(isAuto = true)
+            }
+        }
+    }
+
+    private fun runAiGrammarCheck(isAuto: Boolean) {
         val text = readCurrentFieldText().trim()
         if (text.length < 3) {
-            showToolbarMessage(getString(R.string.kb_type_prompt))
+            if (!isAuto) showToolbarMessage(getString(R.string.kb_type_prompt))
             return
         }
 
         checkJob?.cancel()
         setCheckingState(true)
-        toolbarScrollContent.removeAllViews()
+        if (!isAuto) toolbarScrollContent.removeAllViews()
 
         checkJob = serviceScope.launch {
             try {
-                val result = repository.quickCheckForKeyboard(text, selectedTone)
-                lastCheckedText = text
+                val result = repository.quickCheck(text, selectedTone, selectedLanguage)
+                lastAutoCheckedSnapshot = text
                 pendingIssues = result.issues
                 renderIssueChips()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Keyboard AI check failed", e)
-                val msg = e.localizedMessage?.take(38) ?: "Check failed"
-                showToolbarMessage("⚠ $msg")
+                if (!isAuto) {
+                    val msg = e.localizedMessage?.take(34) ?: "Check failed"
+                    showToolbarMessage("⚠ $msg")
+                }
+            } finally {
+                setCheckingState(false)
+            }
+        }
+    }
+
+    private fun runPolishPreview() {
+        val text = readCurrentFieldText().trim()
+        if (text.length < 3) {
+            showToolbarMessage(getString(R.string.kb_type_prompt))
+            return
+        }
+        polishJob?.cancel()
+        setCheckingState(true)
+        polishBanner.visibility = View.VISIBLE
+        polishPreviewText.text = "Polishing…"
+        polishJob = serviceScope.launch {
+            try {
+                val polished = repository.polishForKeyboard(text, selectedTone, selectedLanguage)
+                polishPreviewText.text = polished
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Keyboard polish failed", e)
+                polishPreviewText.text = "Couldn't polish: ${e.localizedMessage?.take(60) ?: "Try again."}"
             } finally {
                 setCheckingState(false)
             }
@@ -315,7 +624,7 @@ class InkwellKeyboardService : InputMethodService() {
         toolbarScrollContent.removeAllViews()
         if (pendingIssues.isEmpty()) {
             val clean = buildSuggestionPill("✓ ${getString(R.string.kb_clean)}", highlight = true) {
-                updateInstantTypoHint()
+                refreshIdleOrPredictionBar()
             }
             toolbarScrollContent.addView(clean)
             return
@@ -340,11 +649,72 @@ class InkwellKeyboardService : InputMethodService() {
         }
     }
 
-    private fun showIdleToolbarHint() {
+    private fun readNewClipboardSnippet(): String? {
+        return try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+            val clip = cm.primaryClip ?: return null
+            if (clip.itemCount == 0) return null
+            val text = clip.getItemAt(0).coerceToText(this)?.toString()?.trim().orEmpty()
+            if (text.length in 4..240 && text != lastSeenClipText) text else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun refreshIdleOrPredictionBar() {
+        if (!::toolbarScrollContent.isInitialized || pendingIssues.isNotEmpty()) return
         toolbarScrollContent.removeAllViews()
-        toolbarScrollContent.addView(
-            buildMutedLabel(getString(R.string.kb_type_prompt))
-        )
+
+        val before = currentInputConnection?.getTextBeforeCursor(80, 0)?.toString().orEmpty()
+        if (predictionsEnabled && before.isNotBlank()) {
+            val candidates = PredictionLexicon.suggest(before, ignoredWords, personalWords, maxCount = 3)
+            if (candidates.isNotEmpty()) {
+                candidates.forEachIndexed { idx, candidate ->
+                    val highlight = candidate is PredictionLexicon.Candidate.TypoFix || idx == 0
+                    val chip = buildSuggestionPill(candidate.label, highlight = highlight) {
+                        applyCandidate(candidate)
+                    }
+                    toolbarScrollContent.addView(chip)
+                }
+                return
+            }
+        }
+
+        val clipSnippet = readNewClipboardSnippet()
+        if (clipSnippet != null) {
+            val preview = clipSnippet.take(18) + if (clipSnippet.length > 18) "…" else ""
+            val clipChip = buildSuggestionPill("📋 Check: $preview", highlight = false) {
+                lastSeenClipText = clipSnippet
+                replaceEntireFieldText(clipSnippet)
+                runAiGrammarCheck(isAuto = false)
+            }
+            toolbarScrollContent.addView(clipChip)
+            return
+        }
+
+        toolbarScrollContent.addView(buildMutedLabel(getString(R.string.kb_type_prompt)))
+    }
+
+    private fun applyCandidate(candidate: PredictionLexicon.Candidate) {
+        val ic = currentInputConnection ?: return
+        when (candidate) {
+            is PredictionLexicon.Candidate.TypoFix -> replaceLastWord(candidate.typo, candidate.correction)
+            is PredictionLexicon.Candidate.Completion -> {
+                ic.beginBatchEdit()
+                try {
+                    ic.deleteSurroundingText(candidate.prefix.length, 0)
+                    ic.commitText("${candidate.word} ", 1)
+                } finally {
+                    ic.endBatchEdit()
+                }
+                refreshIdleOrPredictionBar()
+            }
+            is PredictionLexicon.Candidate.NextWord -> {
+                ic.commitText("${candidate.word} ", 1)
+                refreshIdleOrPredictionBar()
+            }
+        }
+        scheduleAutoCheckIfEnabled()
     }
 
     private fun showToolbarMessage(message: String) {
@@ -352,25 +722,10 @@ class InkwellKeyboardService : InputMethodService() {
         toolbarScrollContent.addView(buildMutedLabel(message))
     }
 
-    private fun updateInstantTypoHint() {
-        if (pendingIssues.isNotEmpty()) return
-        val before = currentInputConnection?.getTextBeforeCursor(64, 0)?.toString().orEmpty()
-        val suggestion = QuickSpellHelper.findLastWordSuggestion(before, ignoredWords)
-        toolbarScrollContent.removeAllViews()
-        if (suggestion != null) {
-            val chip = buildSuggestionPill("${suggestion.typo} → ${suggestion.correction}", highlight = true) {
-                replaceLastWord(suggestion.typo, suggestion.correction)
-            }
-            toolbarScrollContent.addView(chip)
-        } else {
-            toolbarScrollContent.addView(buildMutedLabel(getString(R.string.kb_type_prompt)))
-        }
-    }
-
     private fun buildMutedLabel(text: String): TextView {
         return TextView(this).apply {
             this.text = text
-            setTextColor(Color.parseColor("#5A6470"))
+            setTextColor(palette.textMuted)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -385,23 +740,22 @@ class InkwellKeyboardService : InputMethodService() {
     ): TextView {
         return TextView(this).apply {
             text = label
-            setTextColor(if (highlight) Color.parseColor("#053D2F") else Color.parseColor("#1A1F24"))
+            setTextColor(if (highlight) palette.activePillText else palette.textPrimary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = if (highlight) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
             gravity = Gravity.CENTER
-            background = ContextCompat.getDrawable(
-                this@InkwellKeyboardService,
-                if (highlight) R.drawable.bg_kb_suggestion_pill else R.drawable.bg_kb_chip
-            )
+            background = if (highlight) {
+                makeRoundedBg(palette.activePillBg, 16f, palette.activePillStroke, 1)
+            } else {
+                makeRoundedBg(palette.chipBg, 16f, palette.chipStroke, 1)
+            }
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setPadding(dp(11), 0, dp(11), 0)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 dp(34)
-            ).apply {
-                marginEnd = dp(6)
-            }
+            ).apply { marginEnd = dp(5) }
             setOnClickListener {
                 performTapHaptic(it)
                 onClick()
@@ -412,9 +766,7 @@ class InkwellKeyboardService : InputMethodService() {
     private fun readCurrentFieldText(): String {
         val ic = currentInputConnection ?: return ""
         val extracted = ic.getExtractedText(ExtractedTextRequest(), 0)?.text
-        if (!extracted.isNullOrEmpty()) {
-            return extracted.toString()
-        }
+        if (!extracted.isNullOrEmpty()) return extracted.toString()
         val before = ic.getTextBeforeCursor(2000, 0)?.toString().orEmpty()
         val after = ic.getTextAfterCursor(2000, 0)?.toString().orEmpty()
         return before + after
@@ -446,7 +798,7 @@ class InkwellKeyboardService : InputMethodService() {
             replaceEntireFieldText(updated)
             val remaining = pendingIssues.filterNot { it.id == issue.id }
             pendingIssues = GrammarTextApplier.recalculateIndices(updated, remaining)
-            lastCheckedText = updated
+            lastAutoCheckedSnapshot = updated
             renderIssueChips()
         }
     }
@@ -457,7 +809,7 @@ class InkwellKeyboardService : InputMethodService() {
         if (updated != current) {
             replaceEntireFieldText(updated)
             pendingIssues = emptyList()
-            lastCheckedText = updated
+            lastAutoCheckedSnapshot = updated
             renderIssueChips()
         }
     }
@@ -476,13 +828,17 @@ class InkwellKeyboardService : InputMethodService() {
             } finally {
                 ic.endBatchEdit()
             }
-            updateInstantTypoHint()
+            refreshIdleOrPredictionBar()
         }
     }
 
     private fun renderKeyRows() {
         keysContainer.removeAllViews()
         if (!isSymbolMode) {
+            if (showNumberRow) {
+                val nums = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
+                keysContainer.addView(buildCharRow(nums, sidePadDp = 0, heightDp = 38))
+            }
             val upper = isShiftOn || isCapsLock
             val row1 = listOf("q", "w", "e", "r", "t", "y", "u", "i", "o", "p")
                 .map { if (upper) it.uppercase() else it }
@@ -507,24 +863,85 @@ class InkwellKeyboardService : InputMethodService() {
         }
     }
 
-    private fun buildCharRow(keys: List<String>, sidePadDp: Int): LinearLayout {
+    private fun buildCharRow(keys: List<String>, sidePadDp: Int, heightDp: Int = 46): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(48)
-            ).apply {
-                bottomMargin = dp(5)
-            }
+                dp(heightDp)
+            ).apply { bottomMargin = dp(5) }
             setPadding(dp(sidePadDp), 0, dp(sidePadDp), 0)
         }
         keys.forEach { key ->
-            row.addView(buildKeyButton(key, weight = 1f, isSpecial = false) {
+            val variants = longPressVariants[key.lowercase()]?.map { v ->
+                if (key.first().isUpperCase()) v.uppercase() else v
+            }
+            val btn = buildKeyButton(key, weight = 1f, isSpecial = false) {
                 commitCharacter(key)
-            })
+            }
+            if (!variants.isNullOrEmpty()) {
+                btn.setOnLongClickListener { anchor ->
+                    performTapHaptic(anchor)
+                    showLongPressPopup(anchor, variants)
+                    true
+                }
+            }
+            row.addView(btn)
         }
         return row
+    }
+
+    private fun showLongPressPopup(anchor: View, variants: List<String>) {
+        dismissPopup()
+        val popupContent = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = makeRoundedBg(palette.previewBg, 14f, palette.chipStroke, 1)
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+            elevation = dp(8).toFloat()
+        }
+        variants.forEach { ch ->
+            val tv = TextView(this).apply {
+                text = ch
+                setTextColor(palette.textPrimary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+                gravity = Gravity.CENTER
+                background = makeRoundedBg(palette.keyBg, 8f)
+                layoutParams = LinearLayout.LayoutParams(dp(36), dp(40)).apply {
+                    marginStart = dp(2)
+                    marginEnd = dp(2)
+                }
+                setOnClickListener {
+                    performTapHaptic(it)
+                    commitCharacter(ch)
+                    dismissPopup()
+                }
+            }
+            popupContent.addView(tv)
+        }
+        popupContent.measure(
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        val popup = PopupWindow(
+            popupContent,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            false
+        ).apply {
+            isOutsideTouchable = true
+            elevation = dp(10).toFloat()
+        }
+        val xOff = -(popupContent.measuredWidth - anchor.width) / 2
+        val yOff = -(anchor.height + popupContent.measuredHeight + dp(6))
+        popup.showAsDropDown(anchor, xOff, yOff)
+        activePopup = popup
+    }
+
+    private fun dismissPopup() {
+        activePopup?.dismiss()
+        activePopup = null
     }
 
     private fun buildRow3WithShiftAndBackspace(keys: List<String>): LinearLayout {
@@ -533,10 +950,8 @@ class InkwellKeyboardService : InputMethodService() {
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(48)
-            ).apply {
-                bottomMargin = dp(5)
-            }
+                dp(46)
+            ).apply { bottomMargin = dp(5) }
         }
 
         val shiftLabel = when {
@@ -551,27 +966,32 @@ class InkwellKeyboardService : InputMethodService() {
             isSpecial = true,
             isActive = isShiftOn || isCapsLock
         ) {
-            if (!isSymbolMode) {
-                handleShiftTap()
-            } else {
-                commitCharacter("~")
-            }
+            if (!isSymbolMode) handleShiftTap() else commitCharacter("~")
         }
         row.addView(shiftBtn)
 
         keys.forEach { key ->
-            row.addView(buildKeyButton(key, weight = 1f, isSpecial = false) {
+            val variants = longPressVariants[key.lowercase()]?.map { v ->
+                if (key.first().isUpperCase()) v.uppercase() else v
+            }
+            val btn = buildKeyButton(key, weight = 1f, isSpecial = false) {
                 commitCharacter(key)
-            })
+            }
+            if (!variants.isNullOrEmpty()) {
+                btn.setOnLongClickListener { anchor ->
+                    performTapHaptic(anchor)
+                    showLongPressPopup(anchor, variants)
+                    true
+                }
+            }
+            row.addView(btn)
         }
 
         val backspaceBtn = buildKeyButton(
             label = "⌫",
             weight = 1.45f,
             isSpecial = true
-        ) {
-            deleteOneChar()
-        }.apply {
+        ) { deleteOneChar() }.apply {
             contentDescription = getString(R.string.kb_backspace)
             setOnTouchListener { view, event ->
                 when (event.action) {
@@ -601,7 +1021,7 @@ class InkwellKeyboardService : InputMethodService() {
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(48)
+                dp(46)
             )
         }
 
@@ -619,6 +1039,12 @@ class InkwellKeyboardService : InputMethodService() {
         row.addView(
             buildKeyButton(label = ",", weight = 0.9f, isSpecial = true) {
                 commitCharacter(",")
+            }.apply {
+                setOnLongClickListener { anchor ->
+                    performTapHaptic(anchor)
+                    showLongPressPopup(anchor, longPressVariants[","].orEmpty())
+                    true
+                }
             }
         )
 
@@ -631,7 +1057,11 @@ class InkwellKeyboardService : InputMethodService() {
 
         row.addView(
             buildKeyButton(
-                label = getString(R.string.kb_space),
+                label = if (selectedLanguage == WritingLanguage.AUTO) {
+                    getString(R.string.kb_space)
+                } else {
+                    selectedLanguage.displayName
+                },
                 weight = 3.8f,
                 isSpecial = false
             ) {
@@ -642,6 +1072,12 @@ class InkwellKeyboardService : InputMethodService() {
         row.addView(
             buildKeyButton(label = ".", weight = 0.9f, isSpecial = true) {
                 commitCharacter(".")
+            }.apply {
+                setOnLongClickListener { anchor ->
+                    performTapHaptic(anchor)
+                    showLongPressPopup(anchor, longPressVariants["."].orEmpty())
+                    true
+                }
             }
         )
 
@@ -667,25 +1103,25 @@ class InkwellKeyboardService : InputMethodService() {
         isAccent: Boolean = false,
         onClick: () -> Unit
     ): TextView {
-        val bgRes = when {
-            isAccent -> R.drawable.bg_kb_key_accent
-            isActive -> R.drawable.bg_kb_suggestion_pill
-            isSpecial -> R.drawable.bg_kb_key_special
-            else -> R.drawable.bg_kb_key
+        val bg = when {
+            isAccent -> makeRoundedBg(palette.accentBg, 8f)
+            isActive -> makeRoundedBg(palette.activePillBg, 8f, palette.activePillStroke, 1)
+            isSpecial -> makeRoundedBg(palette.keySpecialBg, 8f)
+            else -> makeRoundedBg(palette.keyBg, 8f, palette.keyBorder, 1)
         }
         val textColor = when {
             isAccent -> Color.WHITE
-            isActive -> Color.parseColor("#053D2F")
-            else -> Color.parseColor("#1A1F24")
+            isActive -> palette.activePillText
+            else -> palette.textPrimary
         }
 
         return TextView(this).apply {
             text = label
             setTextColor(textColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, if (label.length > 2) 13f else 18f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, if (label.length > 2) 12.5f else 18f)
             typeface = if (isAccent || isActive) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
             gravity = Gravity.CENTER
-            background = ContextCompat.getDrawable(this@InkwellKeyboardService, bgRes)
+            background = bg
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, weight).apply {
                 marginStart = dp(2)
                 marginEnd = dp(2)
@@ -718,11 +1154,11 @@ class InkwellKeyboardService : InputMethodService() {
         val ic = currentInputConnection ?: return
         ic.commitText(ch, 1)
         if (pendingIssues.isNotEmpty()) {
-            // Clear stale AI suggestion chips once user edits text.
             pendingIssues = emptyList()
         }
-        if (ch == " " || ch == "." || ch == "," || ch == "!" || ch == "?") {
-            updateInstantTypoHint()
+        refreshIdleOrPredictionBar()
+        if (ch == " " || ch == "." || ch == "!" || ch == "?") {
+            scheduleAutoCheckIfEnabled()
         }
         if (!isCapsLock && isShiftOn && ch.length == 1 && ch[0].isLetter()) {
             isShiftOn = false
@@ -741,7 +1177,7 @@ class InkwellKeyboardService : InputMethodService() {
         if (pendingIssues.isNotEmpty()) {
             pendingIssues = emptyList()
         }
-        updateInstantTypoHint()
+        refreshIdleOrPredictionBar()
     }
 
     private fun startDeleteRepeat() {

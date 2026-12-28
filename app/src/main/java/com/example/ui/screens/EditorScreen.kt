@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,12 +37,17 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DoneAll
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Highlight
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -54,7 +60,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
@@ -68,10 +76,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.ai.AnalysisUiState
+import com.example.data.ai.AutoCheckStatus
 import com.example.data.ai.RewriteUiState
 import com.example.data.ai.SampleDrafts
+import com.example.data.ai.WritingLanguage
 import com.example.data.ai.WritingTone
+import com.example.data.export.ExportFormatter
 import com.example.ui.components.AnnotatedTextPanel
+import com.example.ui.components.ExportBottomSheet
 import com.example.ui.components.IssueCard
 import com.example.ui.components.ScoreGauge
 import com.example.ui.state.InkwellViewModel
@@ -86,8 +98,15 @@ fun EditorScreen(
     val analysisState by viewModel.analysisState.collectAsStateWithLifecycle()
     val rewriteState by viewModel.rewriteState.collectAsStateWithLifecycle()
     val selectedTone by viewModel.selectedTone.collectAsStateWithLifecycle()
+    val selectedLanguage by viewModel.selectedLanguage.collectAsStateWithLifecycle()
+    val autoCheckStatus by viewModel.autoCheckStatus.collectAsStateWithLifecycle()
+    val preferences by viewModel.preferences.collectAsStateWithLifecycle()
     val showHighlights by viewModel.showHighlights.collectAsStateWithLifecycle()
     val selectedIssueId by viewModel.selectedIssueId.collectAsStateWithLifecycle()
+
+    var showLanguageMenu by remember { mutableStateOf(false) }
+    var showTranslateMenu by remember { mutableStateOf(false) }
+    var showExportSheet by remember { mutableStateOf(false) }
 
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
@@ -140,6 +159,96 @@ fun EditorScreen(
                 }
             }
 
+            // Live Auto-Check + Language selector bar
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Auto-check toggle & live status pill
+                    val autoEnabled = preferences.autoCheckStudio
+                    val statusLabel = when (autoCheckStatus) {
+                        AutoCheckStatus.OFF -> stringResource(R.string.editor_autocheck_off)
+                        AutoCheckStatus.IDLE -> stringResource(R.string.editor_autocheck_idle)
+                        AutoCheckStatus.WAITING -> stringResource(R.string.editor_autocheck_waiting)
+                        AutoCheckStatus.CHECKING -> stringResource(R.string.editor_autocheck_checking)
+                        AutoCheckStatus.DONE -> stringResource(R.string.editor_autocheck_done)
+                    }
+                    FilterChip(
+                        selected = autoEnabled,
+                        onClick = { viewModel.setAutoCheckStudioPreference(!autoEnabled) },
+                        label = {
+                            Text(
+                                text = if (autoEnabled) {
+                                    "${stringResource(R.string.editor_autocheck_label)} · $statusLabel"
+                                } else {
+                                    "${stringResource(R.string.editor_autocheck_label)}: ${stringResource(R.string.editor_autocheck_off)}"
+                                }
+                            )
+                        },
+                        leadingIcon = {
+                            if (autoCheckStatus == AutoCheckStatus.CHECKING) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 1.8.dp,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.AutoFixHigh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        },
+                        modifier = Modifier.testTag("autocheck_toggle_chip")
+                    )
+
+                    // Language dropdown chip
+                    Box {
+                        FilterChip(
+                            selected = selectedLanguage != WritingLanguage.AUTO,
+                            onClick = { showLanguageMenu = true },
+                            label = {
+                                Text(
+                                    if (selectedLanguage == WritingLanguage.AUTO) "Auto-detect"
+                                    else selectedLanguage.displayName
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Language,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            modifier = Modifier.testTag("language_selector_chip")
+                        )
+                        DropdownMenu(
+                            expanded = showLanguageMenu,
+                            onDismissRequest = { showLanguageMenu = false }
+                        ) {
+                            WritingLanguage.entries.forEach { lang ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (lang == WritingLanguage.AUTO) "Auto-detect" else "${lang.displayName} (${lang.shortLabel})",
+                                            fontWeight = if (lang == selectedLanguage) FontWeight.SemiBold else FontWeight.Normal
+                                        )
+                                    },
+                                    onClick = {
+                                        viewModel.selectLanguage(lang)
+                                        showLanguageMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Main paper writing canvas
             item {
                 Surface(
@@ -187,7 +296,11 @@ fun EditorScreen(
                                 }
                             } else {
                                 Text(
-                                    text = if (isChecking) "Analyzing draft…" else "Draft",
+                                    text = when {
+                                        isChecking -> "Analyzing draft…"
+                                        autoCheckStatus == AutoCheckStatus.CHECKING -> "Auto-checking…"
+                                        else -> "Draft"
+                                    },
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -222,6 +335,16 @@ fun EditorScreen(
                                         Icon(
                                             imageVector = Icons.Outlined.ContentCopy,
                                             contentDescription = stringResource(R.string.editor_action_copy),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { showExportSheet = true },
+                                        modifier = Modifier.testTag("export_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Download,
+                                            contentDescription = stringResource(R.string.editor_action_export),
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
@@ -295,7 +418,7 @@ fun EditorScreen(
                             }
                         }
 
-                        if (isChecking) {
+                        if (isChecking || autoCheckStatus == AutoCheckStatus.CHECKING) {
                             Spacer(modifier = Modifier.height(10.dp))
                             LinearProgressIndicator(
                                 modifier = Modifier.fillMaxWidth(),
@@ -321,7 +444,10 @@ fun EditorScreen(
                         ) {
                             SampleDrafts.items.forEach { sample ->
                                 OutlinedButton(
-                                    onClick = { viewModel.setDraftAndSwitchToEditor(sample.text, autoCheck = false) },
+                                    onClick = {
+                                        viewModel.selectLanguage(sample.language)
+                                        viewModel.setDraftAndSwitchToEditor(sample.text, autoCheck = false)
+                                    },
                                     shape = RoundedCornerShape(20.dp),
                                     modifier = Modifier.testTag("sample_${sample.label.lowercase().replace(' ', '_')}")
                                 ) {
@@ -388,15 +514,66 @@ fun EditorScreen(
                 }
             }
 
-            // Rewrite Tone horizontal rail
+            // Rewrite Tone + Translate & Polish horizontal rail
             if (draftText.isNotBlank()) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = stringResource(R.string.editor_action_rewrite),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = stringResource(R.string.editor_action_rewrite),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Box {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .clickable(enabled = !isRewriting) { showTranslateMenu = true }
+                                        .testTag("translate_polish_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Translate,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.editor_action_translate),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = showTranslateMenu,
+                                    onDismissRequest = { showTranslateMenu = false }
+                                ) {
+                                    WritingLanguage.entries
+                                        .filter { it != WritingLanguage.AUTO }
+                                        .forEach { targetLang ->
+                                            DropdownMenuItem(
+                                                text = { Text("${targetLang.displayName} (${targetLang.shortLabel})") },
+                                                onClick = {
+                                                    showTranslateMenu = false
+                                                    viewModel.translateAndPolish(targetLang)
+                                                }
+                                            )
+                                        }
+                                }
+                            }
+                        }
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -417,7 +594,7 @@ fun EditorScreen(
                 }
             }
 
-            // Streaming / Completed Rewrite Preview Card
+            // Streaming / Completed Rewrite or Translation Preview Card
             item {
                 AnimatedVisibility(
                     visible = rewriteState !is RewriteUiState.Idle,
@@ -472,7 +649,7 @@ fun EditorScreen(
                 }
             }
 
-            // Analysis Summary & Detected Tone Strip
+            // Analysis Summary & Detected Tone / Language Strip
             if (successResult != null) {
                 item {
                     Surface(
@@ -488,7 +665,7 @@ fun EditorScreen(
                         Column(modifier = Modifier.padding(16.dp)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 if (successResult.issues.isEmpty()) {
                                     Icon(
@@ -509,9 +686,21 @@ fun EditorScreen(
                                         MaterialTheme.colorScheme.onPrimaryContainer
                                     } else {
                                         MaterialTheme.colorScheme.onSurface
-                                    }
+                                    },
+                                    modifier = Modifier.weight(1f)
                                 )
-                                Spacer(modifier = Modifier.weight(1f))
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surface
+                                ) {
+                                    Text(
+                                        text = successResult.detectedLanguageName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = MaterialTheme.colorScheme.surface
@@ -585,6 +774,20 @@ fun EditorScreen(
             item { Spacer(modifier = Modifier.height(24.dp)) }
         }
     }
+
+    if (showExportSheet) {
+        val title = remember(draftText) {
+            draftText.trim().split(Regex("\\s+")).take(6).joinToString(" ").ifBlank { "Inkwell draft" }
+        }
+        ExportBottomSheet(
+            title = title,
+            contentProvider = { format ->
+                ExportFormatter.formatStudioExport(draftText, successResult, format)
+            },
+            onDismiss = { showExportSheet = false },
+            onMessage = { msg -> viewModel.emitMessage(msg) }
+        )
+    }
 }
 
 @Composable
@@ -613,7 +816,7 @@ private fun RewritePreviewCard(
                 }
                 is RewriteUiState.Streaming -> {
                     Text(
-                        text = "${state.tone.displayName} rewrite…",
+                        text = "${state.label}…",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -622,7 +825,7 @@ private fun RewritePreviewCard(
                 }
                 is RewriteUiState.Success -> {
                     Text(
-                        text = "${state.tone.displayName} rewrite",
+                        text = state.label,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Bold
@@ -635,7 +838,9 @@ private fun RewritePreviewCard(
                             onClick = onAccept,
                             modifier = Modifier.testTag("accept_rewrite_button")
                         ) {
-                            Text("Use Rewrite")
+                            Text(
+                                if (state.label.startsWith("Translated")) "Use Translation" else "Use Rewrite"
+                            )
                         }
                         TextButton(onClick = onDismiss) {
                             Text("Dismiss")

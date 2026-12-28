@@ -33,21 +33,29 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.cloud.attemptAutoSignIn
 import com.example.ui.screens.EditorScreen
 import com.example.ui.screens.EverywhereScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.state.AppTab
 import com.example.ui.state.InkwellViewModel
 import com.example.ui.theme.InkwellTheme
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
 
 class MainActivity : ComponentActivity() {
 
@@ -127,6 +135,33 @@ private val destinations = listOf(
 private fun InkwellAppShell(viewModel: InkwellViewModel) {
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    // Keep cloud sync in lockstep with FirebaseAuth state (optional sign-in).
+    DisposableEffect(viewModel) {
+        val auth = Firebase.auth
+        viewModel.onAuthUserChanged(auth.currentUser)
+        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+            viewModel.onAuthUserChanged(firebaseAuth.currentUser)
+        }
+        auth.addAuthStateListener(listener)
+        onDispose {
+            auth.removeAuthStateListener(listener)
+        }
+    }
+
+    // Attempt silent Google Sign-In once for returning users without blocking on-device Studio.
+    LaunchedEffect(Unit) {
+        attemptAutoSignIn(
+            context = context,
+            credentialManager = credentialManager,
+            scope = scope,
+            onAuthSuccess = { viewModel.onAuthUserChanged(Firebase.auth.currentUser) },
+            onUnauthenticated = { viewModel.onAuthUserChanged(Firebase.auth.currentUser) }
+        )
+    }
 
     LaunchedEffect(viewModel) {
         viewModel.messages.collect { msg ->

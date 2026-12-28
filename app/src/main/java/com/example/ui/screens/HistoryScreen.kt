@@ -20,8 +20,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.FilterChip
@@ -34,7 +39,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,7 +58,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.cloud.CloudSyncState
+import com.example.data.export.ExportFormatter
 import com.example.data.local.CheckHistoryEntity
+import com.example.ui.components.ExportBottomSheet
 import com.example.ui.state.HistoryFilter
 import com.example.ui.state.InkwellViewModel
 
@@ -63,6 +73,9 @@ fun HistoryScreen(
     val history by viewModel.history.collectAsStateWithLifecycle()
     val query by viewModel.historyQuery.collectAsStateWithLifecycle()
     val filter by viewModel.historyFilter.collectAsStateWithLifecycle()
+    val cloudSyncState by viewModel.cloudSyncState.collectAsStateWithLifecycle()
+
+    var exportTarget by remember { mutableStateOf<CheckHistoryEntity?>(null) }
 
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
@@ -78,7 +91,8 @@ fun HistoryScreen(
             val matchesQuery = q.isEmpty() ||
                 item.title.lowercase().contains(q) ||
                 item.originalText.lowercase().contains(q) ||
-                item.correctedText.lowercase().contains(q)
+                item.correctedText.lowercase().contains(q) ||
+                item.languageCode.lowercase().contains(q)
             matchesFilter && matchesQuery
         }
     }
@@ -98,11 +112,63 @@ fun HistoryScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                Text(
-                    text = stringResource(R.string.history_title),
-                    style = MaterialTheme.typography.displaySmall,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = stringResource(R.string.history_title),
+                        style = MaterialTheme.typography.displaySmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.weight(1f)
+                    )
+                    val (syncIcon, syncLabel, syncTint) = when (cloudSyncState) {
+                        CloudSyncState.SYNCED -> Triple(
+                            Icons.Outlined.CloudDone,
+                            stringResource(R.string.everywhere_sync_synced),
+                            MaterialTheme.colorScheme.primary
+                        )
+                        CloudSyncState.SYNCING -> Triple(
+                            Icons.Outlined.CloudSync,
+                            stringResource(R.string.everywhere_sync_syncing),
+                            MaterialTheme.colorScheme.secondary
+                        )
+                        CloudSyncState.ERROR -> Triple(
+                            Icons.Outlined.ErrorOutline,
+                            stringResource(R.string.everywhere_sync_error),
+                            MaterialTheme.colorScheme.error
+                        )
+                        CloudSyncState.SIGNED_OUT -> Triple(
+                            Icons.Outlined.CloudOff,
+                            stringResource(R.string.everywhere_sync_local),
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = syncIcon,
+                                contentDescription = null,
+                                tint = syncTint,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = syncLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = syncTint
+                            )
+                        }
+                    }
+                }
             }
 
             if (history.isNotEmpty()) {
@@ -194,13 +260,24 @@ fun HistoryScreen(
                             clipboard.setText(AnnotatedString(item.correctedText))
                             viewModel.emitMessage("Copied polished text")
                         },
-                        onDelete = { viewModel.deleteHistoryItem(item.id) }
+                        onExport = { exportTarget = item },
+                        onDelete = { viewModel.deleteHistoryItem(item) }
                     )
                 }
             }
 
             item { Spacer(modifier = Modifier.height(24.dp)) }
         }
+    }
+
+    val target = exportTarget
+    if (target != null) {
+        ExportBottomSheet(
+            title = target.title,
+            contentProvider = { format -> ExportFormatter.formatHistoryExport(target, format) },
+            onDismiss = { exportTarget = null },
+            onMessage = { msg -> viewModel.emitMessage(msg) }
+        )
     }
 }
 
@@ -209,6 +286,7 @@ private fun HistoryItemCard(
     item: CheckHistoryEntity,
     onOpen: () -> Unit,
     onCopy: () -> Unit,
+    onExport: () -> Unit,
     onDelete: () -> Unit
 ) {
     val relativeTime = remember(item.createdAt) {
@@ -255,19 +333,49 @@ private fun HistoryItemCard(
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = item.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${item.source.replaceFirstChar { it.uppercase() }} · ${item.toneSummary} · $relativeTime",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = item.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer
+                        ) {
+                            Text(
+                                text = item.languageCode.uppercase(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (item.syncStatus == "SYNCED") {
+                            Icon(
+                                imageVector = Icons.Outlined.CloudDone,
+                                contentDescription = "Synced to cloud",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                        Text(
+                            text = "${item.source.replaceFirstChar { it.uppercase() }} · ${item.toneSummary} · $relativeTime",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
@@ -300,6 +408,16 @@ private fun HistoryItemCard(
                     Text(stringResource(R.string.history_restore))
                 }
                 Spacer(modifier = Modifier.weight(1f))
+                IconButton(
+                    onClick = onExport,
+                    modifier = Modifier.testTag("history_export_${item.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Download,
+                        contentDescription = stringResource(R.string.history_export),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 IconButton(onClick = onCopy) {
                     Icon(
                         imageVector = Icons.Outlined.ContentCopy,

@@ -99,4 +99,32 @@
     <string name="kb_enter">Enter</string>
     <string name="kb_space">English</string>
     <string name="kb_type_prompt">Type text to check grammar</string>
+
+    <!-- Phase 2 Enhancements -->
+    <string name="editor_action_export">Export</string>
+    <string name="editor_action_translate">Translate &amp; Polish</string>
+    <string name="editor_autocheck_label">Auto-check</string>
+    <string name="editor_autocheck_off">Off</string>
+    <string name="editor_autocheck_idle">Ready</string>
+    <string name="editor_autocheck_waiting">Typing…</string>
+    <string name="editor_autocheck_checking">Checking…</string>
+    <string name="editor_autocheck_done">Synced</string>
+    <string name="everywhere_sync_title">Cloud Sync</string>
+    <string name="everywhere_sync_signed_out_desc">Back up your writing history and personal dictionary across devices with Google Sign-In. Inkwell works fully on-device without signing in.</string>
+    <string name="everywhere_btn_sign_in">Sign in with Google</string>
+    <string name="everywhere_btn_sign_out">Sign out</string>
+    <string name="everywhere_sync_synced">Synced</string>
+    <string name="everywhere_sync_syncing">Syncing…</string>
+    <string name="everywhere_sync_error">Sync issue</string>
+    <string name="everywhere_sync_local">Local only</string>
+    <string name="everywhere_pref_language">Default Language</string>
+    <string name="everywhere_pref_autocheck_studio">Studio Auto-Check</string>
+    <string name="everywhere_pref_autocheck_studio_desc">Quietly check drafts as you pause typing in Studio</string>
+    <string name="everywhere_pref_autocheck_kb">Keyboard Auto-Check</string>
+    <string name="everywhere_pref_autocheck_kb_desc">Check sentence grammar automatically after you pause typing</string>
+    <string name="everywhere_pref_predictions">Keyboard Predictions</string>
+    <string name="everywhere_pref_predictions_desc">Show 3 smart word and typo suggestions above keys</string>
+    <string name="everywhere_pref_number_row">Keyboard Number Row</string>
+    <string name="everywhere_pref_number_row_desc">Keep digits 1–0 visible above the top letter row</string>
+    <string name="history_export">Export</string>
 </resources>

@@ -7,7 +7,7 @@ import androidx.room.RoomDatabase
 
 @Database(
     entities = [CheckHistoryEntity::class, DictionaryWordEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class InkwellDatabase : RoomDatabase() {
@@ -23,7 +23,10 @@ abstract class InkwellDatabase : RoomDatabase() {
                     context.applicationContext,
                     InkwellDatabase::class.java,
                     "inkwell_local.db"
-                ).build().also { instance = it }
+                )
+                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    .build()
+                    .also { instance = it }
             }
         }
     }

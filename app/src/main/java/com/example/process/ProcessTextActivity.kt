@@ -142,12 +142,19 @@ private fun ProcessTextSheet(
         state = AnalysisUiState.Loading
         scope.launch {
             try {
-                val tone = try {
-                    repository.preferences.first().defaultTone
+                val prefs = try {
+                    repository.preferences.first()
                 } catch (_: Exception) {
-                    WritingTone.STANDARD
+                    null
                 }
-                val result = repository.analyzeAndRecord(workingText, tone, source = "selection")
+                val tone = prefs?.defaultTone ?: WritingTone.STANDARD
+                val language = prefs?.defaultLanguage ?: com.example.data.ai.WritingLanguage.AUTO
+                val result = repository.analyzeAndRecord(
+                    text = workingText,
+                    tone = tone,
+                    language = language,
+                    source = "selection"
+                )
                 state = AnalysisUiState.Success(result)
                 selectedIssueId = result.issues.firstOrNull()?.id
             } catch (e: CancellationException) {
@@ -202,11 +209,29 @@ private fun ProcessTextSheet(
                 ) {
                     ScoreGauge(score = successResult?.score, size = 44.dp)
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.process_title),
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.process_title),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            if (successResult != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer
+                                ) {
+                                    Text(
+                                        text = successResult.detectedLanguageName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
                         if (isReadOnly) {
                             Text(
                                 text = stringResource(R.string.process_readonly_hint),
