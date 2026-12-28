@@ -1,0 +1,102 @@
+<resources>
+    <string name="app_name">Inkwell</string>
+    <string name="ime_label">Inkwell Keyboard</string>
+    <string name="ime_subtype_en_us">English (US)</string>
+    <string name="process_text_label">Check with Inkwell</string>
+
+    <!-- Navigation -->
+    <string name="nav_editor">Studio</string>
+    <string name="nav_everywhere">Everywhere</string>
+    <string name="nav_history">History</string>
+
+    <!-- Editor -->
+    <string name="editor_placeholder">Paste or type anything here to check grammar, spelling, clarity, and tone…</string>
+    <string name="editor_action_check">Check Writing</string>
+    <string name="editor_action_checking">Checking…</string>
+    <string name="editor_action_fix_all">Fix All (%1$d)</string>
+    <string name="editor_action_paste">Paste</string>
+    <string name="editor_action_copy">Copy</string>
+    <string name="editor_action_share">Share</string>
+    <string name="editor_action_clear">Clear</string>
+    <string name="editor_action_rewrite">Rewrite Tone</string>
+    <string name="editor_action_apply">Apply</string>
+    <string name="editor_action_ignore">Ignore</string>
+    <string name="editor_action_add_word">Add word</string>
+    <string name="editor_action_retry">Retry</string>
+    <string name="editor_toggle_edit">Edit</string>
+    <string name="editor_toggle_highlights">Highlights</string>
+    <string name="editor_score_label">Score</string>
+    <string name="editor_all_clear_title">Crisp and clean</string>
+    <string name="editor_all_clear_body">No grammar, spelling, or clarity issues detected in this draft.</string>
+    <string name="editor_samples_label">Try a sample</string>
+    <string name="editor_sample_email">Email draft</string>
+    <string name="editor_sample_message">Quick message</string>
+    <string name="editor_sample_pitch">Cover letter</string>
+    <string name="editor_copied_snackbar">Copied to clipboard</string>
+    <string name="editor_rewritten_snackbar">Applied %1$s rewrite</string>
+    <string name="editor_fixed_all_snackbar">Applied %1$d fixes</string>
+    <string name="editor_word_added_snackbar">Added "%1$s" to dictionary</string>
+    <string name="editor_empty_paste_snackbar">Clipboard is empty</string>
+
+    <!-- Everywhere -->
+    <string name="everywhere_title">Check Everywhere</string>
+    <string name="everywhere_subtitle">Use Inkwell across messages, email, browsers, and notes—private by design.</string>
+    <string name="everywhere_hero_desc">Illustration of Inkwell checking grammar across mobile apps</string>
+    <string name="everywhere_keyboard_title">Inkwell Keyboard</string>
+    <string name="everywhere_keyboard_desc">Checks spelling, grammar, and tone right in the toolbar as you type in any app.</string>
+    <string name="everywhere_status_active">Active keyboard</string>
+    <string name="everywhere_status_enabled">Enabled — tap to switch</string>
+    <string name="everywhere_status_disabled">Not enabled yet</string>
+    <string name="everywhere_btn_enable">Enable Keyboard</string>
+    <string name="everywhere_btn_switch">Switch Keyboard</string>
+    <string name="everywhere_sandbox_title">Test Keyboard Live</string>
+    <string name="everywhere_sandbox_hint">Tap here, switch to Inkwell Keyboard, and try: I recieve there email yesterday.</string>
+    <string name="everywhere_selection_title">Text Selection Toolbar</string>
+    <string name="everywhere_selection_desc">Select text in any app and choose “Check with Inkwell” from the copy/paste menu to fix and replace it in place.</string>
+    <string name="everywhere_share_title">Share Sheet Proofreading</string>
+    <string name="everywhere_share_desc">Share drafts directly from notes, email, or browsers into Inkwell Studio to review and polish.</string>
+    <string name="everywhere_btn_demo_selection">Try Selection Checker</string>
+    <string name="everywhere_prefs_title">Writing Preferences</string>
+    <string name="everywhere_pref_tone">Default Tone</string>
+    <string name="everywhere_pref_haptics">Keyboard Haptics</string>
+    <string name="everywhere_pref_haptics_desc">Subtle tactile tap on each key press</string>
+    <string name="everywhere_dict_title">Personal Dictionary</string>
+    <string name="everywhere_dict_desc">Custom words Inkwell will never flag as mistakes.</string>
+    <string name="everywhere_dict_input_hint">Add name, term, or acronym…</string>
+    <string name="everywhere_dict_empty">No custom words yet.</string>
+    <string name="everywhere_privacy_note">Uses Android’s native Keyboard, Text Selection, and Share Sheet APIs—no accessibility service or screen overlay required.</string>
+
+    <!-- History -->
+    <string name="history_title">Writing History</string>
+    <string name="history_search_hint">Search past checks…</string>
+    <string name="history_empty_title">Your notebook is blank</string>
+    <string name="history_empty_body">Run a check in Studio or via Text Selection to save your writing history here.</string>
+    <string name="history_empty_desc">Illustration of an open blank notebook and fountain pen</string>
+    <string name="history_filter_all">All</string>
+    <string name="history_filter_clean">Score 90+</string>
+    <string name="history_filter_issues">With fixes</string>
+    <string name="history_restore">Open in Studio</string>
+    <string name="history_delete">Delete</string>
+
+    <!-- Process Text Sheet -->
+    <string name="process_title">Inkwell Check</string>
+    <string name="process_replace">Replace Text</string>
+    <string name="process_copy">Copy Fixed</string>
+    <string name="process_close">Close</string>
+    <string name="process_open_studio">Open in Studio</string>
+    <string name="process_readonly_hint">This text is read-only—copy the polished version instead.</string>
+
+    <!-- Keyboard -->
+    <string name="kb_check">Check</string>
+    <string name="kb_checking">Checking…</string>
+    <string name="kb_polish">Polish</string>
+    <string name="kb_clean">Looks good</string>
+    <string name="kb_apply_all">Apply</string>
+    <string name="kb_open_app">Studio</string>
+    <string name="kb_switch_ime">Switch keyboard</string>
+    <string name="kb_backspace">Backspace</string>
+    <string name="kb_shift">Shift</string>
+    <string name="kb_enter">Enter</string>
+    <string name="kb_space">English</string>
+    <string name="kb_type_prompt">Type text to check grammar</string>
+</resources>

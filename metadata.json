@@ -1,0 +1,6 @@
+{
+  "name": "Inkwell",
+  "description": "AI-powered grammar, clarity, and tone checker with a custom keyboard, system text selection checking, and share-sheet proofreading.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
